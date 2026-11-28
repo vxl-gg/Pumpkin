@@ -1,10 +1,13 @@
 use std::{
     error::Error,
+    future::Future,
+    panic::AssertUnwindSafe,
     sync::{Arc, atomic::Ordering},
     time::Duration,
 };
 
 use arc_swap::ArcSwap;
+use futures::FutureExt;
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_protocol::{
@@ -155,7 +158,12 @@ fn assert_login_packets(packets: &[pumpkin_protocol::RawPacket]) -> Result<(), B
     Ok(())
 }
 
-async fn test_server(directory: &tempfile::TempDir) -> Result<Arc<Server>, Box<dyn Error>> {
+async fn with_test_server<F, Fut>(test: F) -> Result<(), Box<dyn Error>>
+where
+    F: FnOnce(Arc<Server>) -> Fut,
+    Fut: Future<Output = Result<(), Box<dyn Error>>>,
+{
+    let directory = tempfile::tempdir()?;
     let basic = BasicConfiguration {
         default_level_name: directory
             .path()
@@ -176,13 +184,27 @@ async fn test_server(directory: &tempfile::TempDir) -> Result<Arc<Server>, Box<d
         vec![],
     )
     .await?;
-    Ok(server)
+    let result = AssertUnwindSafe(test(server.clone())).catch_unwind().await;
+    for player in server.get_all_players() {
+        if let Some(client) = player.client.java() {
+            client.close();
+            client.await_tasks().await;
+        }
+    }
+    server.stop();
+    server.shutdown().await;
+    match result {
+        Ok(result) => result,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
 }
 
 #[tokio::test]
 async fn login_sends_preexisting_scoreboard_once() -> Result<(), Box<dyn Error>> {
-    let directory = tempfile::tempdir()?;
-    let server = test_server(&directory).await?;
+    with_test_server(check_login_scoreboard).await
+}
+
+async fn check_login_scoreboard(server: Arc<Server>) -> Result<(), Box<dyn Error>> {
     let world = server.worlds.load().first().cloned().ok_or("No world")?;
 
     for custom in [false, true] {
@@ -243,8 +265,6 @@ async fn login_sends_preexisting_scoreboard_once() -> Result<(), Box<dyn Error>>
         client.await_tasks().await;
         let _ = world.remove_player(&player, false).await;
     }
-    server.stop();
-    server.shutdown().await;
     Ok(())
 }
 
@@ -254,8 +274,10 @@ async fn login_sends_preexisting_scoreboard_once() -> Result<(), Box<dyn Error>>
     reason = "Replay regression checks transport packets across five team override cases"
 )]
 async fn custom_scoreboard_login_replays_fallback_world_teams() -> Result<(), Box<dyn Error>> {
-    let directory = tempfile::tempdir()?;
-    let server = test_server(&directory).await?;
+    with_test_server(check_fallback_world_teams).await
+}
+
+async fn check_fallback_world_teams(server: Arc<Server>) -> Result<(), Box<dyn Error>> {
     let world = server.worlds.load().first().cloned().ok_or("No world")?;
     for (custom_name, custom_member) in [
         ("custom_team", None),
@@ -369,7 +391,5 @@ async fn custom_scoreboard_login_replays_fallback_world_teams() -> Result<(), Bo
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove_team(&NoTarget, "world_team");
     }
-    server.stop();
-    server.shutdown().await;
     Ok(())
 }
