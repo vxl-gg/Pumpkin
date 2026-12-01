@@ -269,14 +269,14 @@ async fn check_login_scoreboard(server: Arc<Server>) -> Result<(), Box<dyn Error
 }
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "Replay regression checks transport packets across five team override cases"
-)]
 async fn custom_scoreboard_login_replays_fallback_world_teams() -> Result<(), Box<dyn Error>> {
     with_test_server(check_fallback_world_teams).await
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Replay regression checks transport packets across five team override cases"
+)]
 async fn check_fallback_world_teams(server: Arc<Server>) -> Result<(), Box<dyn Error>> {
     let world = server.worlds.load().first().cloned().ok_or("No world")?;
     for (custom_name, custom_member) in [
