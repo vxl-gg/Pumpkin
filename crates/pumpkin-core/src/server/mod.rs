@@ -2,6 +2,7 @@ use crate::block::registry::BlockRegistry;
 use crate::command::commands::default_dispatcher;
 use crate::command::commands::defaultgamemode::DefaultGamemode;
 use crate::data::VanillaData;
+use crate::data::datapack::DatapackManager;
 use crate::data::player_server::ServerPlayerData;
 use crate::entity::NBTStorage;
 use crate::entity::player::simulated_player::SimulatedPlayer;
@@ -26,8 +27,8 @@ use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig}
 use pumpkin_data::dimension::Dimension;
 use pumpkin_util::permission::PermissionManager;
 use pumpkin_util::text::color::NamedColor;
-use pumpkin_world::dimension::into_level;
 use pumpkin_world::generation::generator::GeneratorInit;
+use pumpkin_world::level::Level;
 use pumpkin_world::world::WorldPortalExt;
 use tracing::{debug, error, info, warn};
 
@@ -41,7 +42,9 @@ use pumpkin_util::text::TextComponent;
 use pumpkin_world::world_info::anvil::{
     AnvilLevelInfo, LEVEL_DAT_BACKUP_FILE_NAME, LEVEL_DAT_FILE_NAME,
 };
-use pumpkin_world::world_info::{LevelData, WorldInfoError, WorldInfoReader, WorldInfoWriter};
+use pumpkin_world::world_info::{
+    DataPacks, LevelData, WorldInfoError, WorldInfoReader, WorldInfoWriter,
+};
 use rand::seq::IndexedRandom;
 use rayon::prelude::*;
 use rsa::PublicKey as RsaPublicKey;
@@ -209,7 +212,8 @@ impl Server {
         let block_registry = super::block::registry::default_registry();
 
         let level_info = match AnvilLevelInfo.read_world_info(&world_path) {
-            Ok(level_info) => {
+            Ok(mut level_info) => {
+                DatapackManager::configure_world_packs(&world_path, &mut level_info, false);
                 let dat_path = world_path.join(LEVEL_DAT_FILE_NAME);
                 if dat_path.exists() {
                     let backup_path = world_path.join(LEVEL_DAT_BACKUP_FILE_NAME);
@@ -235,6 +239,11 @@ impl Server {
                     default_data.difficulty = Difficulty::Hard;
                     default_data.difficulty_locked = true;
                 }
+                default_data.data_packs = DataPacks {
+                    enabled: basic_config.initial_enabled_packs.clone(),
+                    disabled: basic_config.initial_disabled_packs.clone(),
+                };
+                DatapackManager::configure_world_packs(&world_path, &mut default_data, true);
                 AnvilLevelInfo.write_world_info(&default_data, &world_path)?;
                 default_data
             }
@@ -453,11 +462,19 @@ impl Server {
             });
         }
 
-        // datapacks before levels: dimension types
-        let enabled_packs = server.level_info.load().data_packs.enabled.clone();
-        server
-            .datapack_manager
-            .load_all(&world_path, &enabled_packs, &server.recipe_manager);
+        let level_data = server.level_info.load_full();
+        let mut dimension_definitions = std::collections::HashMap::new();
+        server.datapack_manager.load_all_with_dimensions(
+            &world_path,
+            &level_data.data_packs.enabled,
+            &server.recipe_manager,
+            Some(&mut dimension_definitions),
+        );
+        let dimensions = DatapackManager::resolve_dimensions(
+            level_data.world_gen_settings.dimensions.clone(),
+            dimension_definitions,
+            &server.dimensions,
+        )?;
 
         let mut worlds_vec = Vec::new();
         for dim in &server.dimensions {
@@ -471,7 +488,16 @@ impl Server {
             let dim = server
                 .datapack_manager
                 .with_dimension_type_attributes(dim.clone());
-            let level = into_level(dim.clone(), &config, world_path.clone(), seed);
+            let generator = dimensions
+                .get(dim.minecraft_name)
+                .map(|definition| &definition.generator);
+            let level = Level::from_root_folder_with_generator(
+                &config,
+                world_path.clone(),
+                seed,
+                dim.clone(),
+                generator,
+            );
             let world = Arc::new(World::load(
                 level.clone(),
                 server.level_info.clone(),
@@ -484,6 +510,9 @@ impl Server {
             worlds_vec.push(world);
         }
 
+        // TODO: Refactor startup to share the resolved Overworld generator with these callbacks
+        // while keeping world publication after them. Until then, Nether and End callbacks can
+        // see the saved generator's flatness when a datapack overrides the Overworld.
         for world in &worlds_vec {
             let mut world_init_event =
                 crate::plugin::api::events::world::world_init::WorldInitEvent::new(world.clone());
@@ -644,12 +673,12 @@ impl Server {
 
     #[must_use]
     pub fn get_enabled_features(&self) -> Vec<&'static str> {
-        self.datapack_manager.get_enabled_features(self)
+        DatapackManager::get_enabled_features(self)
     }
 
     #[must_use]
     pub fn is_feature_enabled(&self, feature: &str) -> bool {
-        self.datapack_manager.is_feature_enabled(self, feature)
+        DatapackManager::is_feature_enabled(self, feature)
     }
 
     pub async fn save_all(&self) -> Result<(), String> {
@@ -782,7 +811,7 @@ impl Server {
             advancements.player = Arc::downgrade(&player);
         };
 
-        self.admit_new_player(player, world, config).await
+        self.admit_new_player(player, world, config).await.ok()
     }
 
     async fn admit_new_player(
@@ -790,23 +819,20 @@ impl Server {
         player: Arc<Player>,
         world: Arc<World>,
         config: Option<PlayerConfig>,
-    ) -> Option<(Arc<Player>, Arc<World>)> {
+    ) -> Result<(Arc<Player>, Arc<World>), String> {
         if self.check_login_admission(&player).await.is_none() {
             player.client.clear_player();
-            return None;
+            return Err("Simulated player login was cancelled".to_string());
         }
         player
             .screen_handler_sync_handler
             .store_player(player.clone());
-        if !self.admit_player(&world, &player) {
-            player.kick(
-                DisconnectReason::Shutdown,
-                &TextComponent::text("Server stopped"),
-            );
+        if let Err((reason, message)) = self.admit_player(&world, &player) {
+            player.kick(reason, &TextComponent::text(message.clone()));
             player.client.clear_player();
-            return None;
+            return Err(message);
         }
-        Some({
+        Ok({
             if player.client.should_persist_player_data() {
                 let mut user_cache = self
                     .data
@@ -984,12 +1010,9 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .player = Arc::downgrade(&player);
 
-        let Some((player, world)) = self
+        let (player, world) = self
             .admit_new_player(player, world.clone(), Some(config))
-            .await
-        else {
-            return Err("Simulated player login was cancelled".to_string());
-        };
+            .await?;
         world.announce_player_join(&player, self).await;
         Ok(Arc::new(SimulatedPlayer::new(player, Arc::downgrade(self))))
     }
@@ -1047,12 +1070,30 @@ impl Server {
     }
 
     /// Adds player to `world` unless shutdown already closed admission.
-    fn admit_player(&self, world: &World, player: &Arc<Player>) -> bool {
+    fn admit_player(
+        &self,
+        world: &World,
+        player: &Arc<Player>,
+    ) -> Result<(), (DisconnectReason, String)> {
+        // Serialize the final uniqueness check with insertion after deferred admission.
         let closed = self
             .admission_closed
-            .read()
+            .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        !*closed && world.add_player(player).is_ok()
+        if *closed {
+            return Err((DisconnectReason::Shutdown, "Server stopped".to_string()));
+        }
+        if matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
+            && self.get_player_by_name(&player.gameprofile.name).is_some()
+        {
+            return Err((
+                DisconnectReason::Kicked,
+                format!("Player '{}' is already online", player.gameprofile.name),
+            ));
+        }
+        world
+            .add_player(player)
+            .map_err(|message| (DisconnectReason::Kicked, message))
     }
 
     /// Refuses all later joins. Returns once every join in progress is in a world

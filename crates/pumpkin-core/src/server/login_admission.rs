@@ -134,4 +134,88 @@ mod tests {
         drop(reply);
         assert!(wait.verdict().await.is_err());
     }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn deferred_simulated_spawns_recheck_name_before_insertion()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{
+            data::VanillaData,
+            plugin::{BoxFuture, EventPriority, EventRwHandler, player::PlayerLoginEvent},
+            server::Server,
+        };
+        use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+        use pumpkin_util::{GameMode, math::vector3::Vector3};
+        use std::sync::Arc;
+
+        #[derive(Default)]
+        struct ApproveBoth(Mutex<Vec<PendingLoginAdmission>>);
+        impl EventRwHandler<PlayerLoginEvent> for ApproveBoth {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut PlayerLoginEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    let mut pending = self.0.lock().unwrap();
+                    pending.push(event.player.defer_login_admission().unwrap());
+                    if pending.len() == 2 {
+                        for reply in pending.drain(..) {
+                            assert!(reply.resolve(Ok(())));
+                        }
+                    }
+                })
+            }
+        }
+        let folder = tempfile::tempdir()?;
+        let mut advanced = AdvancedConfiguration::default();
+        advanced.networking.bedrock.online_mode = false;
+        let server = Server::new(
+            BasicConfiguration {
+                default_level_name: folder.path().join("world").to_string_lossy().into_owned(),
+                allow_nether: false,
+                allow_end: false,
+                ..Default::default()
+            },
+            advanced,
+            TelemetryConfig::default(),
+            VanillaData::default(),
+            vec![],
+        )
+        .await?;
+        let world = server.worlds.load().first().cloned().ok_or("No world")?;
+        server
+            .plugin_manager
+            .register_blocking::<PlayerLoginEvent, _>(
+                Arc::new(ApproveBoth::default()),
+                EventPriority::Normal,
+                None,
+            );
+        let position = Vector3::new(0.5, 64.0, 0.5);
+        let (first, second) = futures::join!(
+            server.spawn_simulated_player_with_persistence(
+                &world,
+                "AdmissionTest",
+                position,
+                GameMode::Survival,
+                true
+            ),
+            server.spawn_simulated_player_with_persistence(
+                &world,
+                "AdmissionTest",
+                position,
+                GameMode::Survival,
+                true
+            ),
+        );
+        let admitted = server.get_all_players().len();
+        server.stop();
+        server.shutdown().await;
+        assert_eq!(usize::from(first.is_ok()) + usize::from(second.is_ok()), 1);
+        assert_eq!(admitted, 1);
+        let error = first
+            .err()
+            .or_else(|| second.err())
+            .ok_or("Expected a duplicate name error")?;
+        assert_eq!(error, "Player 'AdmissionTest' is already online");
+        Ok(())
+    }
 }

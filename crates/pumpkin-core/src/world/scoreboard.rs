@@ -23,7 +23,7 @@ use super::World;
 use crate::{entity::player::Player, net::bedrock::BedrockClient};
 
 #[cfg(test)]
-mod tests;
+mod login_tests;
 
 pub trait ScoreboardTarget: Send + Sync {
     fn send_editioned<J: ClientPacket + Sync, B: BClientPacket + Sync>(
@@ -699,7 +699,16 @@ impl Scoreboard {
 
     pub(crate) fn send_teams_to_player(&self, player: &Player, overrides: Option<&Self>) {
         for team in self.teams.values() {
-            if overrides.is_some_and(|board| board.teams.contains_key(&team.name)) {
+            let shared_name = overrides.is_some_and(|board| board.teams.contains_key(&team.name));
+            let players: Vec<_> = team
+                .players
+                .iter()
+                .filter(|member| {
+                    overrides.is_none_or(|board| board.get_entity_team(member).is_none())
+                })
+                .cloned()
+                .collect();
+            if shared_name && players.is_empty() {
                 continue;
             }
             let parameters = TeamParameters {
@@ -713,16 +722,13 @@ impl Scoreboard {
             };
             let je_packet = CSetPlayerTeam {
                 team_name: team.name.clone(),
-                method: TeamMethod::Create,
-                parameters: Some(parameters),
-                players: team
-                    .players
-                    .iter()
-                    .filter(|member| {
-                        overrides.is_none_or(|board| board.get_entity_team(member).is_none())
-                    })
-                    .cloned()
-                    .collect(),
+                method: if shared_name {
+                    TeamMethod::AddPlayers
+                } else {
+                    TeamMethod::Create
+                },
+                parameters: (!shared_name).then_some(parameters),
+                players: players.into(),
             };
             player.try_send_client_packet(&je_packet);
         }
@@ -1360,7 +1366,7 @@ impl BedrockScoreboardBuilder {
 }
 
 #[cfg(test)]
-mod bedrock_tests {
+mod tests {
     use std::error::Error;
 
     use super::*;

@@ -273,9 +273,19 @@ async fn custom_scoreboard_login_replays_fallback_world_teams() -> Result<(), Bo
     with_test_server(check_fallback_world_teams).await
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Replay regression checks transport packets across five team override cases"
+)]
 async fn check_fallback_world_teams(server: Arc<Server>) -> Result<(), Box<dyn Error>> {
     let world = server.worlds.load().first().cloned().ok_or("No world")?;
-    for custom_member in [None, Some("someone_else"), Some("ScoreboardTest")] {
+    for (custom_name, custom_member) in [
+        ("custom_team", None),
+        ("custom_team", Some("someone_else")),
+        ("custom_team", Some("ScoreboardTest")),
+        ("world_team", Some("someone_else")),
+        ("world_team", Some("ScoreboardTest")),
+    ] {
         let (player, peer) = player_with_transport(&server, &world)?;
         world.add_player(&player)?;
         let client = player.client.java().ok_or("No Java client")?;
@@ -295,7 +305,7 @@ async fn check_fallback_world_teams(server: Arc<Server>) -> Result<(), Box<dyn E
             custom.add_team(
                 &NoTarget,
                 Team {
-                    name: "custom_team".into(),
+                    name: custom_name.into(),
                     players: vec![member.into()],
                     ..team.clone()
                 },
@@ -314,7 +324,7 @@ async fn check_fallback_world_teams(server: Arc<Server>) -> Result<(), Box<dyn E
         assert_eq!(
             player.get_team_name().as_deref(),
             Some(if overridden {
-                "custom_team"
+                custom_name
             } else {
                 "world_team"
             })
@@ -336,14 +346,19 @@ async fn check_fallback_world_teams(server: Arc<Server>) -> Result<(), Box<dyn E
             .map(|p| (&p.payload[..]).get_str().map(String::from))
             .collect::<Result<Vec<_>, _>>()?;
         team_names.sort();
-        let expected = if custom_member.is_some() {
-            vec!["custom_team", "world_team"]
+        let expected = if custom_name == "world_team" && overridden {
+            vec!["world_team"]
+        } else if custom_member.is_some() {
+            let mut names = vec![custom_name, "world_team"];
+            names.sort_unstable();
+            names
         } else {
             vec!["world_team"]
         };
         assert_eq!(team_names, expected);
         let world_team = packets
             .iter()
+            .rev()
             .find(|packet| {
                 packet.id == CSetPlayerTeam::to_id(CURRENT_MC_VERSION)
                     && (&packet.payload[..])
@@ -351,13 +366,21 @@ async fn check_fallback_world_teams(server: Arc<Server>) -> Result<(), Box<dyn E
                         .is_ok_and(|name| name.as_ref() == "world_team")
             })
             .ok_or("Missing world team packet")?;
+        let mut payload = &world_team.payload[..];
+        let _ = payload.get_str()?;
+        let expected_method = if custom_name == "world_team" && !overridden {
+            TeamMethod::AddPlayers
+        } else {
+            TeamMethod::Create
+        };
+        assert_eq!(payload.get_u8()?, expected_method as u8);
         let name = player.gameprofile.name.as_bytes();
         assert_eq!(
             world_team
                 .payload
                 .windows(name.len())
                 .any(|bytes| bytes == name),
-            !overridden
+            custom_name == "world_team" || !overridden
         );
         client.close();
         client.await_tasks().await;
