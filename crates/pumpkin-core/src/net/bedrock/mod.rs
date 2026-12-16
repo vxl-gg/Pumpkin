@@ -4,7 +4,7 @@ pub(crate) mod recipe;
 use crossbeam::atomic::AtomicCell;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    io::{Cursor, Error, Write},
+    io::{Cursor, Error, ErrorKind, Write},
     net::SocketAddr,
     sync::{
         Arc,
@@ -196,6 +196,7 @@ pub struct BedrockClient {
     /// Serializes sub-client admission (`can_complete_login` + `add_player`) on this connection.
     sub_client_login_lock: Mutex<()>,
     session: Arc<NetherNetSession>,
+    pub(crate) latency: Arc<AtomicCell<Option<u32>>>,
     /// The client's IP address.
     pub address: SocketAddr,
     pub player: ArcSwap<Option<Arc<Player>>>,
@@ -281,6 +282,7 @@ impl BedrockClient {
             temporary_list_entries: std::sync::Mutex::default(),
             sub_client_login_lock: Mutex::new(()),
             session,
+            latency: Arc::new(AtomicCell::new(None)),
             player: ArcSwap::new(Arc::new(None)),
             address,
             protocol_version: AtomicU32::new(0),
@@ -348,6 +350,7 @@ impl BedrockClient {
             temporary_list_entries: std::sync::Mutex::default(),
             sub_client_login_lock: Mutex::new(()),
             session: self.session.clone(),
+            latency: self.latency.clone(),
             player: ArcSwap::new(Arc::new(None)),
             address: self.address,
             protocol_version: AtomicU32::new(self.protocol_version.load(Ordering::Relaxed)),
@@ -397,8 +400,27 @@ impl BedrockClient {
         }
     }
 
+    fn start_latency_task(self: &Arc<Self>) {
+        let client = self.clone();
+        self.spawn_task(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    biased;
+                    () = client.close_token.cancelled() => break,
+                    _ = interval.tick() => {
+                        client.latency.store(client.session.latency().await);
+                    }
+                }
+            }
+        });
+    }
+
     pub fn start_outgoing_packet_task(self: &Arc<Self>) {
         const MAX_BATCH_SIZE: usize = 64;
+
+        self.start_latency_task();
 
         let client = self.clone();
         self.spawn_task(async move {
@@ -559,7 +581,9 @@ impl BedrockClient {
         let mut batch = Vec::with_capacity(packet.len() + 1);
         batch.push(BEDROCK_GAME_PACKET);
         batch.extend_from_slice(&packet);
-        if let Err(error) = self.process_batch(server, batch).await {
+        if let Err(error) = self.process_batch(server, batch).await
+            && !self.is_closed()
+        {
             error!(
                 "Failed to handle NetherNet payload for {}: {error}",
                 self.address
@@ -1606,11 +1630,12 @@ impl BedrockClient {
                         if self.is_closed() || !self.is_registered_in_parent() {
                             None
                         } else {
-                            server.add_player(
+                            Box::pin(server.add_player(
                                 Arc::new(ClientPlatform::Bedrock(self.clone())),
                                 profile,
                                 Some(config),
-                            )
+                            ))
+                            .await
                         }
                     }
                     Err(err) => {
@@ -1664,10 +1689,18 @@ impl BedrockClient {
     }
 
     async fn handle_game_packet(&self, packet: RawPacket) -> Result<(), Error> {
-        if let Err(err) = self.incoming_game_packet_send.send(packet).await {
-            debug!("Failed to send game packet to session task: {err}");
+        tokio::select! {
+            biased;
+            () = self.close_token.cancelled() => {
+                Err(Error::new(ErrorKind::Interrupted, "Bedrock client closed"))
+            }
+            result = self.incoming_game_packet_send.send(packet) => {
+                if let Err(err) = result {
+                    debug!("Failed to send game packet to session task: {err}");
+                }
+                Ok(())
+            }
         }
-        Ok(())
     }
 
     async fn translate_incoming_login(
