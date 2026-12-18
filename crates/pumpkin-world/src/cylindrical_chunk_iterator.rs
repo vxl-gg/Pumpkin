@@ -87,6 +87,7 @@ impl Cylindrical {
     }
 
     /// Returns an iterator of all chunks within this cylinder.
+    #[must_use = "iterators are lazy and have no effect unless consumed"]
     #[inline]
     pub fn all_chunks_within(self) -> impl ExactSizeIterator<Item = Vector2<i32>> {
         let offsets = Self::get_offsets(self.view_distance.get());
