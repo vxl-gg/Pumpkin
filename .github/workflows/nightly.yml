@@ -11,7 +11,10 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: "2"
   RUSTFLAGS: "-Dwarnings"
+  # Fat LTO OOMs 16 GB GitHub Linux runners and approaches the 4h timeout on 7 GB macOS runners.
+  CARGO_PROFILE_RELEASE_LTO: thin
 
 jobs:
   check:
@@ -73,7 +76,7 @@ jobs:
           key: ${{ matrix.asset }}
       - name: Build release
         shell: bash
-        run: cargo build --verbose --release --locked -p pumpkin --bin pumpkin --features plugin-v0_2
+        run: cargo build --verbose --release --locked -p pumpkin --bin pumpkin
       - name: Prepare artifact
         shell: bash
         run: |
@@ -110,7 +113,7 @@ jobs:
       - name: Build release with cargo ndk
         env:
           CARGO_NDK_PLATFORM: 24
-        run: cargo ndk -t arm64-v8a build --release --locked -p pumpkin --bin pumpkin --features plugin-v0_2
+        run: cargo ndk -t arm64-v8a build --release --locked -p pumpkin --bin pumpkin
       - name: Prepare artifact
         run: |
           mkdir -p dist

@@ -4,10 +4,7 @@ pub mod item;
 use std::fs;
 use std::path::Path;
 
-const SDK_OUT_DIRS: [&str; 2] = [
-    "../../crates/pumpkin-plugin-api/src/generated",
-    "../../crates/pumpkin-plugin-api-v0_2/src/generated",
-];
+const SDK_OUT_DIRS: [&str; 1] = ["../../crates/pumpkin-plugin-api/src/generated"];
 
 pub fn main() {
     for directory in SDK_OUT_DIRS {

@@ -77,13 +77,17 @@ impl<R: AsyncRead + Unpin> TCPNetworkDecoder<R> {
     }
 
     /// NOTE: Encryption can only be set; a minecraft stream cannot go back to being unencrypted
-    pub fn set_encryption(&mut self, key: &[u8; 16]) -> Result<(), PacketDecodeError> {
+    pub fn set_encryption(
+        &mut self,
+        key: &[u8; 16],
+        iv: &[u8; 16],
+    ) -> Result<(), PacketDecodeError> {
         if matches!(self.reader, Some(DecryptionReader::Decrypt(_))) {
             return Err(PacketDecodeError::Message(
                 "Encryption already enabled".into(),
             ));
         }
-        let cipher = Aes128Cfb8Dec::new_from_slices(key, key)
+        let cipher = Aes128Cfb8Dec::new_from_slices(key, iv)
             .map_err(|_| PacketDecodeError::Message("Invalid key".into()))?;
 
         if let Some(reader) = self.reader.take() {
@@ -104,6 +108,9 @@ impl<R: AsyncRead + Unpin> TCPNetworkDecoder<R> {
                 .saturating_sub(self.prefetched.get_ref().len())
                 .min(buffer.len());
             if available == 0 {
+                if reader.read(&mut buffer[..1]).await? == 0 {
+                    return Ok(());
+                }
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "Too much data before admission",
@@ -364,7 +371,7 @@ mod tests {
         let raw = build_packet(42, b"early packet", false, Some(&key), Some(&key))?;
         let (mut writer, reader) = tokio::io::duplex(64);
         let mut decoder = TCPNetworkDecoder::new(reader);
-        decoder.set_encryption(&key)?;
+        decoder.set_encryption(&key, &key)?;
         writer.write_all(&raw[..2]).await?;
         // The admission verdict arrives in the middle of an encrypted frame.
         tokio::select! {
@@ -376,6 +383,34 @@ mod tests {
         let packet = decoder.get_raw_packet().await?;
         assert_eq!(packet.id, 42);
         assert_eq!(packet.payload.as_ref(), b"early packet");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn admission_prefetch_accepts_exact_limit_and_rejects_overflow()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use tokio::io::AsyncWriteExt;
+
+        let (mut writer, reader) = tokio::io::duplex(16);
+        let mut decoder = TCPNetworkDecoder::new(reader);
+        writer.write_all(&[1; 8]).await?;
+        let mut prefetch = std::pin::pin!(decoder.prefetch_until_disconnect(8));
+        tokio::select! {
+            biased;
+            result = &mut prefetch => panic!("exact limit must wait: {result:?}"),
+            () = std::future::ready(()) => {}
+        }
+        writer.write_all(&[2]).await?;
+        assert_eq!(
+            prefetch.await.unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let (mut writer, reader) = tokio::io::duplex(16);
+        let mut decoder = TCPNetworkDecoder::new(reader);
+        writer.write_all(&[1; 8]).await?;
+        writer.shutdown().await?;
+        decoder.prefetch_until_disconnect(8).await?;
         Ok(())
     }
 
@@ -438,7 +473,9 @@ mod tests {
 
         // Initialize the decoder with encryption enabled
         let mut decoder = TCPNetworkDecoder::new(packet.as_slice());
-        decoder.set_encryption(&key).map_err(|e| e.to_string())?;
+        decoder
+            .set_encryption(&key, &key)
+            .map_err(|e| e.to_string())?;
 
         // Attempt to decode
         let raw_packet = decoder.get_raw_packet().await.map_err(|e| e.to_string())?;
@@ -465,7 +502,9 @@ mod tests {
         // Initialize the decoder with both compression and encryption enabled
         let mut decoder = TCPNetworkDecoder::new(packet.as_slice());
         decoder.set_compression(1000);
-        decoder.set_encryption(&key).map_err(|e| e.to_string())?;
+        decoder
+            .set_encryption(&key, &key)
+            .map_err(|e| e.to_string())?;
 
         // Attempt to decode
         let raw_packet = decoder.get_raw_packet().await.map_err(|e| e.to_string())?;
