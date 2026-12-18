@@ -42,6 +42,7 @@ interface event {
     record player-leave-event {
         player: player,
         leave-message: text-component,
+        transfer-requested: bool,
         cancelled: bool
     }
 
@@ -373,6 +374,12 @@ interface event {
         startup,
         reload,
     }
+
+    @since(version = 0.2.1)
+    enum server-platform { java, bedrock }
+
+    @since(version = 0.2.1)
+    record server-platform-ready-event { platform: server-platform }
 
     record server-load-event {
         load-type: server-load-type
@@ -2105,6 +2112,7 @@ interface event {
         server-command,
         server-list-ping,
         server-load,
+        server-platform-ready,
         spawn-change,
         server-broadcast,
         server-tick-start,
@@ -2471,6 +2479,11 @@ interface event {
 
         get-server-list-ping: func() -> result<server-list-ping-event>;
         set-server-list-ping: func(data: server-list-ping-event) -> result;
+
+        @since(version = 0.2.1)
+        get-server-platform-ready: func() -> result<server-platform-ready-event>;
+        @since(version = 0.2.1)
+        set-server-platform-ready: func(data: server-platform-ready-event) -> result;
 
         get-server-load: func() -> result<server-load-event>;
         set-server-load: func(data: server-load-event) -> result;
