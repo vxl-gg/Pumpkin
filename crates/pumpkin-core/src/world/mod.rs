@@ -515,10 +515,6 @@ impl World {
     }
 
     #[must_use]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "World construction initializes world-owned trackers and lifecycle serialization"
-    )]
     pub fn load(
         level: Arc<Level>,
         level_info: Arc<ArcSwap<LevelData>>,
@@ -12604,9 +12600,13 @@ mod tests {
         })
         .catch_unwind()
         .await;
-        world.shutdown().await;
+        let shutdown = world.shutdown().await;
         match result {
-            Ok(result) => result,
+            Ok(result) => {
+                result?;
+                shutdown?;
+                Ok(())
+            }
             Err(panic) => std::panic::resume_unwind(panic),
         }
     }

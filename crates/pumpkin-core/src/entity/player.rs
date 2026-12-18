@@ -11439,6 +11439,10 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Transfer regression covers queued outcomes and leave metadata"
+    )]
     async fn transfer_event_can_cancel_or_redirect_a_packet()
     -> Result<(), Box<dyn std::error::Error>> {
         const KEEP_ALIVE_ID: i64 = 1;

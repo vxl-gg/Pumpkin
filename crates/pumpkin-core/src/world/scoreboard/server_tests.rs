@@ -1,4 +1,7 @@
+use futures::FutureExt;
+use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, MutexGuard};
 use std::time::Duration;
 
@@ -49,9 +52,25 @@ async fn server(folder: &tempfile::TempDir) -> Result<Arc<Server>, Box<dyn std::
     .await?)
 }
 
-async fn shutdown(server: &Server) {
-    for world in server.worlds.load().iter() {
-        world.level.shutdown().await;
+async fn with_test_server<F, Fut>(test: F) -> TestResult
+where
+    F: FnOnce(Arc<Server>) -> Fut,
+    Fut: Future<Output = TestResult>,
+{
+    let folder = tempfile::tempdir()?;
+    let server = server(&folder).await?;
+    let result = AssertUnwindSafe(test(server.clone())).catch_unwind().await;
+    for player in server.get_all_players() {
+        if let Some(client) = player.client.java() {
+            client.close();
+            client.await_tasks().await;
+        }
+    }
+    server.stop();
+    server.shutdown().await;
+    match result {
+        Ok(result) => result,
+        Err(panic) => std::panic::resume_unwind(panic),
     }
 }
 
@@ -226,68 +245,68 @@ impl ClientScoreboard {
 
 #[tokio::test]
 async fn scoreboard_snapshot_precedes_live_updates_during_login() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
-    let worlds = server.worlds.load();
-    let [overworld, nether] = &worlds[..] else {
-        return Err("an overworld and a nether".into());
-    };
-    let mut client = Client::admit(&server, overworld, 1)?;
+    with_test_server(|server| async move {
+        let worlds = server.worlds.load();
+        let [overworld, nether] = &worlds[..] else {
+            return Err("an overworld and a nether".into());
+        };
+        let mut client = Client::admit(&server, overworld, 1)?;
 
-    scoreboard(nether).add_team(nether, team("red", &[]));
-    assert!(client.team_changes().await?.is_empty());
+        scoreboard(nether).add_team(nether, team("red", &[]));
+        assert!(client.team_changes().await?.is_empty());
 
-    server.initialize_scoreboard(&client.player);
-    scoreboard(nether).add_player_to_team(nether, "red", "player1".to_string());
-    assert_eq!(
-        client.team_changes().await?,
-        [
-            ("red".to_string(), TeamMethod::Create as u8),
-            ("red".to_string(), TeamMethod::AddPlayers as u8),
-        ]
-    );
-    shutdown(&server).await;
-    Ok(())
+        server.initialize_scoreboard(&client.player);
+        scoreboard(nether).add_player_to_team(nether, "red", "player1".to_string());
+        assert_eq!(
+            client.team_changes().await?,
+            [
+                ("red".to_string(), TeamMethod::Create as u8),
+                ("red".to_string(), TeamMethod::AddPlayers as u8),
+            ]
+        );
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
 async fn a_team_made_in_the_overworld_holds_its_player_in_the_nether() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
-    let worlds = server.worlds.load();
-    let [overworld, nether] = &worlds[..] else {
-        return Err("an overworld and a nether".into());
-    };
-    let traveller = Client::join(&server, overworld, 1)?;
-    let mut watcher = Client::join(&server, nether, 2)?;
-    watcher.team_changes().await?;
+    with_test_server(|server| async move {
+        let worlds = server.worlds.load();
+        let [overworld, nether] = &worlds[..] else {
+            return Err("an overworld and a nether".into());
+        };
+        let traveller = Client::join(&server, overworld, 1)?;
+        let mut watcher = Client::join(&server, nether, 2)?;
+        watcher.team_changes().await?;
 
-    for input in [
-        "team add red",
-        "team modify red color red",
-        "team join red player1",
-    ] {
-        run(&server, overworld, input).map_err(|error| error.message.get_text())?;
-    }
-    // A player in the nether learns the team too, so it shows player1 in red.
-    let red = |method: TeamMethod| ("red".to_string(), method as u8);
-    assert_eq!(
-        watcher.team_changes().await?,
-        [
-            red(TeamMethod::Create),
-            red(TeamMethod::Update),
-            red(TeamMethod::AddPlayers),
-        ]
-    );
+        for input in [
+            "team add red",
+            "team modify red color red",
+            "team join red player1",
+        ] {
+            run(&server, overworld, input).map_err(|error| error.message.get_text())?;
+        }
+        // A player in the nether learns the team too, so it shows player1 in red.
+        let red = |method: TeamMethod| ("red".to_string(), method as u8);
+        assert_eq!(
+            watcher.team_changes().await?,
+            [
+                red(TeamMethod::Create),
+                red(TeamMethod::Update),
+                red(TeamMethod::AddPlayers),
+            ]
+        );
 
-    travel_to_nether(&traveller.player, nether).await;
-    let team = traveller
-        .player
-        .get_team()
-        .ok_or("player1 has no team in the nether")?;
-    assert_eq!((team.name.as_str(), team.color), ("red", NamedColor::Red));
-    shutdown(&server).await;
-    Ok(())
+        travel_to_nether(&traveller.player, nether).await;
+        let team = traveller
+            .player
+            .get_team()
+            .ok_or("player1 has no team in the nether")?;
+        assert_eq!((team.name.as_str(), team.color), ("red", NamedColor::Red));
+        Ok(())
+    })
+    .await
 }
 
 async fn travel_to_nether(player: &Arc<Player>, nether: &Arc<World>) {
@@ -305,182 +324,182 @@ async fn travel_to_nether(player: &Arc<Player>, nether: &Arc<World>) {
 
 #[tokio::test]
 async fn packets_after_a_change_of_world_fit_what_the_client_holds() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
-    let worlds = server.worlds.load();
-    let [overworld, nether] = &worlds[..] else {
-        return Err("an overworld and a nether".into());
-    };
-    let mut traveller = Client::join(&server, overworld, 1)?;
-    scoreboard(overworld).add_objective(overworld, objective("kills"));
-    scoreboard(overworld).add_team(overworld, team("red", &["player1"]));
-    scoreboard(nether).add_team(nether, team("blue", &[]));
-    let mut client = ClientScoreboard::default();
-    client.apply(&traveller.received().await?)?;
+    with_test_server(|server| async move {
+        let worlds = server.worlds.load();
+        let [overworld, nether] = &worlds[..] else {
+            return Err("an overworld and a nether".into());
+        };
+        let mut traveller = Client::join(&server, overworld, 1)?;
+        scoreboard(overworld).add_objective(overworld, objective("kills"));
+        scoreboard(overworld).add_team(overworld, team("red", &["player1"]));
+        scoreboard(nether).add_team(nether, team("blue", &[]));
+        let mut client = ClientScoreboard::default();
+        client.apply(&traveller.received().await?)?;
 
-    travel_to_nether(&traveller.player, nether).await;
-    // As in vanilla, a change of world sends no scoreboard packet.
-    let ids = [
-        CUpdateObjectives::to_id(CURRENT_MC_VERSION),
-        CDisplayObjective::to_id(CURRENT_MC_VERSION),
-        CUpdateScore::to_id(CURRENT_MC_VERSION),
-        CResetScore::to_id(CURRENT_MC_VERSION),
-        CSetPlayerTeam::to_id(CURRENT_MC_VERSION),
-    ];
-    let on_change = traveller.received().await?;
-    assert!(!on_change.iter().any(|packet| ids.contains(&packet.id)));
+        travel_to_nether(&traveller.player, nether).await;
+        // As in vanilla, a change of world sends no scoreboard packet.
+        let ids = [
+            CUpdateObjectives::to_id(CURRENT_MC_VERSION),
+            CDisplayObjective::to_id(CURRENT_MC_VERSION),
+            CUpdateScore::to_id(CURRENT_MC_VERSION),
+            CResetScore::to_id(CURRENT_MC_VERSION),
+            CSetPlayerTeam::to_id(CURRENT_MC_VERSION),
+        ];
+        let on_change = traveller.received().await?;
+        assert!(!on_change.iter().any(|packet| ids.contains(&packet.id)));
 
-    scoreboard(nether).add_objective(nether, objective("kills"));
-    scoreboard(nether).add_player_to_team(nether, "blue", "player1".to_string());
-    scoreboard(nether).set_score_value(nether, "player1", "kills", 3);
-    client.apply(&traveller.received().await?)?;
-    shutdown(&server).await;
-    Ok(())
+        scoreboard(nether).add_objective(nether, objective("kills"));
+        scoreboard(nether).add_player_to_team(nether, "blue", "player1".to_string());
+        scoreboard(nether).set_score_value(nether, "player1", "kills", 3);
+        client.apply(&traveller.received().await?)?;
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
 async fn a_player_between_two_worlds_gets_the_scoreboard_packets() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
-    let worlds = server.worlds.load();
-    let [overworld, nether] = &worlds[..] else {
-        return Err("an overworld and a nether".into());
-    };
-    let mut traveller = Client::join(&server, overworld, 1)?;
-    // A change of world takes the player out of the old world's list first. A respawn in
-    // another dimension unloads the old chunks before the new world's list has the player.
-    let player = &traveller.player;
-    overworld
-        .remove_player(player, false)
-        .await
-        .ok_or("player1 is not in the overworld")?;
-    scoreboard(nether).add_team(nether, team("red", &[]));
-    let created = ("red".to_string(), TeamMethod::Create as u8);
-    assert_eq!(traveller.team_changes().await?, [created]);
-    shutdown(&server).await;
-    Ok(())
+    with_test_server(|server| async move {
+        let worlds = server.worlds.load();
+        let [overworld, nether] = &worlds[..] else {
+            return Err("an overworld and a nether".into());
+        };
+        let mut traveller = Client::join(&server, overworld, 1)?;
+        // A change of world takes the player out of the old world's list first. A respawn in
+        // another dimension unloads the old chunks before the new world's list has the player.
+        let player = &traveller.player;
+        overworld
+            .remove_player(player, false)
+            .await
+            .ok_or("player1 is not in the overworld")?;
+        scoreboard(nether).add_team(nether, team("red", &[]));
+        let created = ("red".to_string(), TeamMethod::Create as u8);
+        assert_eq!(traveller.team_changes().await?, [created]);
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
 async fn scoreboard_displays_a_staged_java_slot_after_the_objective_exists() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
-    let worlds = server.worlds.load();
-    let [world, ..] = &worlds[..] else {
-        return Err("an overworld".into());
-    };
-    let mut client = Client::admit(&server, world, 1)?;
-    if let Some(CustomScoreboard::Java(board)) =
-        client.player.lock_or_create_java_scoreboard().as_mut()
-    {
-        board.set_display_objective(
-            client.player.as_ref(),
-            ScoreboardDisplaySlot::Sidebar,
-            Some("kills"),
-        );
-    }
-    server.initialize_scoreboard(&client.player);
-    assert!(client.received().await?.is_empty());
+    with_test_server(|server| async move {
+        let worlds = server.worlds.load();
+        let [world, ..] = &worlds[..] else {
+            return Err("an overworld".into());
+        };
+        let mut client = Client::admit(&server, world, 1)?;
+        if let Some(CustomScoreboard::Java(board)) =
+            client.player.lock_or_create_java_scoreboard().as_mut()
+        {
+            board.set_display_objective(
+                client.player.as_ref(),
+                ScoreboardDisplaySlot::Sidebar,
+                Some("kills"),
+            );
+        }
+        server.initialize_scoreboard(&client.player);
+        assert!(client.received().await?.is_empty());
 
-    if let Some(CustomScoreboard::Java(board)) =
-        client.player.lock_or_create_java_scoreboard().as_mut()
-    {
-        board.add_objective(client.player.as_ref(), objective("kills"));
-    }
-    let packets = client.received().await?;
-    let [objective, display] = packets.as_slice() else {
-        return Err("expected objective creation followed by the sidebar assignment".into());
-    };
-    assert_eq!(objective.id, CUpdateObjectives::to_id(CURRENT_MC_VERSION));
-    assert_eq!(display.id, CDisplayObjective::to_id(CURRENT_MC_VERSION));
-    let mut payload = display.payload.as_ref();
-    assert_eq!(
-        payload.get_var_int()?.0,
-        ScoreboardDisplaySlot::Sidebar as i32
-    );
-    assert_eq!(payload.get_str()?.as_ref(), "kills");
-    shutdown(&server).await;
-    Ok(())
+        if let Some(CustomScoreboard::Java(board)) =
+            client.player.lock_or_create_java_scoreboard().as_mut()
+        {
+            board.add_objective(client.player.as_ref(), objective("kills"));
+        }
+        let packets = client.received().await?;
+        let [objective, display] = packets.as_slice() else {
+            return Err("expected objective creation followed by the sidebar assignment".into());
+        };
+        assert_eq!(objective.id, CUpdateObjectives::to_id(CURRENT_MC_VERSION));
+        assert_eq!(display.id, CDisplayObjective::to_id(CURRENT_MC_VERSION));
+        let mut payload = display.payload.as_ref();
+        assert_eq!(
+            payload.get_var_int()?.0,
+            ScoreboardDisplaySlot::Sidebar as i32
+        );
+        assert_eq!(payload.get_str()?.as_ref(), "kills");
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
 async fn a_plugin_scoreboard_is_isolated_from_shared_updates() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
-    let worlds = server.worlds.load();
-    let [overworld, ..] = &worlds[..] else {
-        return Err("an overworld".into());
-    };
-    let mut private = Client::join(&server, overworld, 1)?;
-    let mut shared = Client::join(&server, overworld, 2)?;
-    run(&server, overworld, "scoreboard objectives add deaths dummy")
-        .map_err(|error| error.message.get_text())?;
-    let mut private_state = ClientScoreboard::default();
-    private_state.apply(&private.received().await?)?;
-    assert!(private_state.objectives.contains("deaths"));
+    with_test_server(|server| async move {
+        let worlds = server.worlds.load();
+        let [overworld, ..] = &worlds[..] else {
+            return Err("an overworld".into());
+        };
+        let mut private = Client::join(&server, overworld, 1)?;
+        let mut shared = Client::join(&server, overworld, 2)?;
+        run(&server, overworld, "scoreboard objectives add deaths dummy")
+            .map_err(|error| error.message.get_text())?;
+        let mut private_state = ClientScoreboard::default();
+        private_state.apply(&private.received().await?)?;
+        assert!(private_state.objectives.contains("deaths"));
 
-    match private.player.lock_or_create_java_scoreboard().as_mut() {
-        Some(CustomScoreboard::Java(board)) => {
-            board.add_objective(private.player.as_ref(), objective("kills"));
-            board.add_team(private.player.as_ref(), team("red", &[]));
+        match private.player.lock_or_create_java_scoreboard().as_mut() {
+            Some(CustomScoreboard::Java(board)) => {
+                board.add_objective(private.player.as_ref(), objective("kills"));
+                board.add_team(private.player.as_ref(), team("red", &[]));
+            }
+            _ => return Err("a plugin Java scoreboard".into()),
         }
-        _ => return Err("a plugin Java scoreboard".into()),
-    }
-    private_state.apply(&private.received().await?)?;
-    assert!(!private_state.objectives.contains("deaths"));
-    assert!(private_state.objectives.contains("kills"));
-    assert!(private_state.teams.contains("red"));
+        private_state.apply(&private.received().await?)?;
+        assert!(!private_state.objectives.contains("deaths"));
+        assert!(private_state.objectives.contains("kills"));
+        assert!(private_state.teams.contains("red"));
 
-    for input in [
-        "execute in minecraft:the_nether run scoreboard objectives add kills dummy",
-        "execute in minecraft:the_nether run scoreboard players set Steve kills 5",
-        "execute in minecraft:the_nether run team add red",
-    ] {
-        run(&server, overworld, input).map_err(|error| error.message.get_text())?;
-    }
+        for input in [
+            "execute in minecraft:the_nether run scoreboard objectives add kills dummy",
+            "execute in minecraft:the_nether run scoreboard players set Steve kills 5",
+            "execute in minecraft:the_nether run team add red",
+        ] {
+            run(&server, overworld, input).map_err(|error| error.message.get_text())?;
+        }
 
-    let packets = private.received().await?;
-    private_state.apply(&packets)?;
-    assert!(
-        !packets
-            .iter()
-            .any(|packet| packet.id == CUpdateScore::to_id(CURRENT_MC_VERSION))
-    );
-    let mut shared_state = ClientScoreboard::default();
-    shared_state.apply(&shared.received().await?)?;
-    assert!(shared_state.objectives.contains("kills"));
-    assert!(shared_state.teams.contains("red"));
+        let packets = private.received().await?;
+        private_state.apply(&packets)?;
+        assert!(
+            !packets
+                .iter()
+                .any(|packet| packet.id == CUpdateScore::to_id(CURRENT_MC_VERSION))
+        );
+        let mut shared_state = ClientScoreboard::default();
+        shared_state.apply(&shared.received().await?)?;
+        assert!(shared_state.objectives.contains("kills"));
+        assert!(shared_state.teams.contains("red"));
 
-    private.player.reset_scoreboard();
-    private_state.apply(&private.received().await?)?;
-    assert_eq!(private_state.objectives, shared_state.objectives);
-    assert_eq!(private_state.teams, shared_state.teams);
+        private.player.reset_scoreboard();
+        private_state.apply(&private.received().await?)?;
+        assert_eq!(private_state.objectives, shared_state.objectives);
+        assert_eq!(private_state.teams, shared_state.teams);
 
-    run(&server, overworld, "scoreboard objectives remove kills")
-        .map_err(|error| error.message.get_text())?;
-    private_state.apply(&private.received().await?)?;
-    assert!(!private_state.objectives.contains("kills"));
-    shutdown(&server).await;
-    Ok(())
+        run(&server, overworld, "scoreboard objectives remove kills")
+            .map_err(|error| error.message.get_text())?;
+        private_state.apply(&private.received().await?)?;
+        assert!(!private_state.objectives.contains("kills"));
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
 async fn an_objective_of_another_world_cannot_be_added_again() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server(&folder).await?;
-    let worlds = server.worlds.load();
-    let [overworld, nether] = &worlds[..] else {
-        return Err("an overworld and a nether".into());
-    };
-    let add = "scoreboard objectives add kills dummy";
-    run(&server, overworld, add).map_err(|error| error.message.get_text())?;
-    let Err(error) = run(&server, nether, add) else {
-        return Err("the nether added a second objective kills".into());
-    };
-    assert_eq!(
-        serde_json::to_value(error.message)?["translate"],
-        translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_ADD_DUPLICATE
-    );
-    shutdown(&server).await;
-    Ok(())
+    with_test_server(|server| async move {
+        let worlds = server.worlds.load();
+        let [overworld, nether] = &worlds[..] else {
+            return Err("an overworld and a nether".into());
+        };
+        let add = "scoreboard objectives add kills dummy";
+        run(&server, overworld, add).map_err(|error| error.message.get_text())?;
+        let Err(error) = run(&server, nether, add) else {
+            return Err("the nether added a second objective kills".into());
+        };
+        assert_eq!(
+            serde_json::to_value(error.message)?["translate"],
+            translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_ADD_DUPLICATE
+        );
+        Ok(())
+    })
+    .await
 }
