@@ -3226,6 +3226,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "webrtc",
+ "windows-sys 0.61.2",
  "x25519-dalek",
  "xxhash-rust",
 ]
@@ -3503,6 +3504,7 @@ dependencies = [
  "hyper",
  "pumpkin-api-compiler",
  "pumpkin-auth",
+ "pumpkin-config",
  "pumpkin-core",
  "pumpkin-data",
  "pumpkin-inventory",
