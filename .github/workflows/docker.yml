@@ -89,7 +89,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          ref: integration
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || 'integration' }}
           submodules: recursive
 
       - name: Login to GitHub CR
@@ -161,7 +161,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          ref: ${{ needs.docker-build-deploy.outputs.pumpkin_tag != 'nightly' && needs.docker-build-deploy.outputs.pumpkin_tag != 'canary' && needs.docker-build-deploy.outputs.pumpkin_tag != 'latest' && needs.docker-build-deploy.outputs.pumpkin_tag || 'integration' }}
+          ref: ${{ needs.docker-build-deploy.outputs.pumpkin_tag != 'nightly' && needs.docker-build-deploy.outputs.pumpkin_tag != 'canary' && needs.docker-build-deploy.outputs.pumpkin_tag != 'latest' && needs.docker-build-deploy.outputs.pumpkin_tag || (github.event_name == 'workflow_dispatch' && github.sha || 'integration') }}
           submodules: recursive
 
       - name: Download Digests

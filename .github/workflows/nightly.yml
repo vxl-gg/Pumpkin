@@ -25,13 +25,18 @@ jobs:
       changed: ${{ steps.check.outputs.changed }}
       revision: ${{ steps.check.outputs.revision }}
     steps:
-      - name: Compare integration with the nightly tag
+      # Manual runs build the selected branch, scheduled runs build integration.
+      - name: Compare the revision with the nightly tag
         id: check
         run: |
-          INTEGRATION_SHA=$(git ls-remote "https://github.com/${{ github.repository }}" refs/heads/integration | cut -f1)
-          echo "revision=$INTEGRATION_SHA" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
+            REVISION="${{ github.sha }}"
+          else
+            REVISION=$(git ls-remote "https://github.com/${{ github.repository }}" refs/heads/integration | cut -f1)
+          fi
+          echo "revision=$REVISION" >> "$GITHUB_OUTPUT"
           LAST=$(git ls-remote "https://github.com/${{ github.repository }}" refs/tags/nightly | cut -f1)
-          if [ "${{ github.event_name }}" == "workflow_dispatch" ] || [ "$LAST" != "$INTEGRATION_SHA" ]; then
+          if [ "${{ github.event_name }}" == "workflow_dispatch" ] || [ "$LAST" != "$REVISION" ]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"
