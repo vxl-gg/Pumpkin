@@ -59,13 +59,6 @@ jobs:
             rustflags: -C target-cpu=x86-64-v3
           - os: ubuntu-26.04-arm
             asset: pumpkin-ARM64-Linux
-          - os: windows-latest
-            asset: pumpkin-X64-Windows.exe
-          - os: windows-latest
-            asset: pumpkin-X64-v3-Windows.exe
-            rustflags: -C target-cpu=x86-64-v3
-          - os: windows-11-arm
-            asset: pumpkin-ARM64-Windows.exe
     env:
       RUSTFLAGS: -Dwarnings ${{ matrix.rustflags }}
     steps:
@@ -84,9 +77,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          EXT=""
-          if [ "${{ runner.os }}" == "Windows" ]; then EXT=".exe"; fi
-          cp "target/release/pumpkin$EXT" "dist/${{ matrix.asset }}"
+          cp target/release/pumpkin "dist/${{ matrix.asset }}"
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.asset }}
