@@ -170,8 +170,8 @@ impl CommandCallbacks for WasmPlugin {
                                             .data_mut()
                                             .take(tooltip)
                                             .expect("Invalid text component");
-                                        builder = builder
-                                            .suggest_with_tooltip(suggestion.value, text);
+                                        builder =
+                                            builder.suggest_with_tooltip(suggestion.value, text);
                                     } else {
                                         builder = builder.suggest(suggestion.value);
                                     }
