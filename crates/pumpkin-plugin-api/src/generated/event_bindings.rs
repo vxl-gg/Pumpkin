@@ -244,6 +244,7 @@ event_kinds! {
         PlayerChatRenderEvent => PlayerChatRender, get_player_chat_render, set_player_chat_render;
         PlayerChatViewerEvent => PlayerChatViewer, get_player_chat_viewer, set_player_chat_viewer;
         PlayerAuthenticationFailedEvent => PlayerAuthenticationFailed, get_player_authentication_failed, set_player_authentication_failed;
+        ServerPlatformReadyEvent => ServerPlatformReady, get_server_platform_ready, set_server_platform_ready;
     }
     by_ref {
         ServerCommandEvent => ServerCommand, get_server_command, set_server_command;

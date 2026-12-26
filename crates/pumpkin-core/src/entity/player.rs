@@ -703,6 +703,7 @@ pub struct Player {
     pub gameprofile: GameProfile,
     /// The client connection associated with the player.
     pub client: Arc<ClientPlatform>,
+    transfer_requested: AtomicBool,
     pub(crate) login_admission: LoginAdmission,
     /// The player's inventory.
     pub inventory: Arc<PlayerInventory>,
@@ -1186,6 +1187,7 @@ impl Player {
             chat_spam_tick_count: AtomicU32::new(0),
             // Item usage tracking
             using_item: AtomicBool::new(false),
+            transfer_requested: AtomicBool::new(false),
             login_admission: LoginAdmission::default(),
             item_use_start_time: AtomicI32::new(0),
             using_hand: AtomicCell::new(None),
@@ -6606,6 +6608,11 @@ impl Player {
         }
 
         let PlayerTransferEvent { host, port, .. } = event;
+        if self.client.closed() {
+            return None;
+        }
+        // Mark before queuing: the client may disconnect as soon as it receives the packet.
+        self.transfer_requested.store(true, Ordering::Relaxed);
         let outcome = self.client.try_enqueue_transfer(&host, port);
         if matches!(outcome, Enqueued::Dropped) {
             return None;
@@ -6615,6 +6622,11 @@ impl Player {
             port,
             outcome,
         })
+    }
+
+    /// Returns whether this session requested a transfer, not whether it succeeded.
+    pub fn transfer_requested(&self) -> bool {
+        self.transfer_requested.load(Ordering::Relaxed)
     }
 
     pub fn kick(&self, reason: DisconnectReason, message: &TextComponent) {
@@ -11564,6 +11576,10 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Transfer regression covers queued outcomes and leave metadata"
+    )]
     async fn transfer_event_can_cancel_or_redirect_a_packet()
     -> Result<(), Box<dyn std::error::Error>> {
         const KEEP_ALIVE_ID: i64 = 1;
@@ -11633,7 +11649,9 @@ mod tests {
             None,
         );
 
+        assert!(!player.transfer_requested());
         assert!(player.transfer("cancel.example", 25565).is_none());
+        assert!(!player.transfer_requested());
         assert!(client.try_send_packet(&CKeepAlive::new(KEEP_ALIVE_ID)));
         let timeout = Duration::from_secs(10);
         tokio::time::timeout(timeout, packet_handler.keep_alive_entered.notified()).await?;
@@ -11646,12 +11664,20 @@ mod tests {
             None
         );
 
+        assert!(player.transfer_requested());
         let redirected = player
             .transfer("redirect.example", 25565)
             .ok_or("Transfer was not queued")?;
         assert_eq!(
             tokio::time::timeout(timeout, redirected.finish()).await?,
             Some(("localhost".into(), 25566))
+        );
+        assert!(
+            crate::plugin::player::PlayerLeaveEvent::new(
+                player.clone(),
+                pumpkin_util::text::TextComponent::empty()
+            )
+            .transfer_requested
         );
         let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
         let marker = tokio::time::timeout(timeout, decoder.get_raw_packet()).await??;

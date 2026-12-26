@@ -11,12 +11,17 @@ use super::PlayerEvent;
 /// This event contains information about the player leaving and a message to display upon leaving.
 #[cancellable]
 #[derive(Event, Clone)]
+#[event(writeback = "selective")]
 pub struct PlayerLeaveEvent {
     /// The player who is leaving the game.
     pub player: Arc<Player>,
 
     /// The message to display when the player leaves.
+    #[event(writable)]
     pub leave_message: TextComponent,
+
+    /// Whether this session requested a server transfer; destination arrival is not confirmed.
+    pub transfer_requested: bool,
 }
 
 impl PlayerLeaveEvent {
@@ -28,10 +33,12 @@ impl PlayerLeaveEvent {
     ///
     /// # Returns
     /// A new instance of `PlayerLeaveEvent`.
-    pub const fn new(player: Arc<Player>, leave_message: TextComponent) -> Self {
+    pub fn new(player: Arc<Player>, leave_message: TextComponent) -> Self {
+        let transfer_requested = player.transfer_requested();
         Self {
             player,
             leave_message,
+            transfer_requested,
             cancelled: false,
         }
     }

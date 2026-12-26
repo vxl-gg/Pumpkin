@@ -91,6 +91,7 @@ mod recipes;
 mod registry;
 mod scoreboard_slot;
 mod screen;
+mod sdk;
 mod slot_ranges;
 mod sound;
 mod sound_category;
@@ -323,6 +324,12 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // If any arguments are given, treat them as file-stem filters.
     // e.g. `cargo run -- chest_loot` only regenerates chest_loot.rs.
+    if filters.is_empty() || filters.iter().any(|f| f == "sdk") {
+        sdk::main();
+        if !filters.is_empty() {
+            return Ok(());
+        }
+    }
     if filters.is_empty() || filters.iter().any(|f| f == "wit") {
         pumpkin_api_compiler::versions::ensure_development()?;
         wit::current::main()?;

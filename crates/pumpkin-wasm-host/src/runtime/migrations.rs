@@ -67,3 +67,34 @@ pub(super) fn set_legacy_chunk_unload(
         },
     )
 }
+
+pub(super) fn get_legacy_player_leave(
+    state: &mut PluginHostState,
+    event: Resource<Event>,
+) -> wasmtime::Result<Result<v0_2_event::PlayerLeaveEvent, ()>> {
+    Ok(
+        HostEvent::get_player_leave(state, event)?.map(|data| v0_2_event::PlayerLeaveEvent {
+            player: data.player,
+            leave_message: data.leave_message,
+            cancelled: data.cancelled,
+        }),
+    )
+}
+
+pub(super) fn set_legacy_player_leave(
+    state: &mut PluginHostState,
+    event: Resource<Event>,
+    data: v0_2_event::PlayerLeaveEvent,
+) -> wasmtime::Result<Result<(), ()>> {
+    HostEvent::set_player_leave(
+        state,
+        event,
+        crate::pumpkin::plugin::event::PlayerLeaveEvent {
+            player: data.player,
+            leave_message: data.leave_message,
+            // Read-only, so writing the event back keeps the real value.
+            transfer_requested: false,
+            cancelled: data.cancelled,
+        },
+    )
+}

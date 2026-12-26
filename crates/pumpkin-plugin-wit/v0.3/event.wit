@@ -66,6 +66,13 @@ interface event {
         reload,
     }
 
+    /// A platform on which players can connect to the server.
+    @since(version = 0.3.0)
+    enum server-platform {
+        java,
+        bedrock,
+    }
+
     /// A packet already in the client's format.
     record raw-packet {
         packet-id: s32,
@@ -171,6 +178,8 @@ interface event {
         player: player,
         /// The message to display when the player leaves.
         leave-message: text-component,
+        /// Whether this session requested a server transfer; destination arrival is not confirmed.
+        transfer-requested: bool,
         cancelled: bool
     }
 
@@ -3163,6 +3172,15 @@ interface event {
         kick-message: text-component
     }
 
+    /// An event that fires once per listening platform during startup.
+    ///
+    /// Connection processing runs concurrently with handlers of this event, so handlers
+    /// can wait for connections. Disabled platforms and failed listeners do not emit it.
+    /// Plugins loaded after startup do not receive this event.
+    record server-platform-ready-event {
+        platform: server-platform
+    }
+
     enum event-type {
         player-join,
         player-leave,
@@ -3452,6 +3470,7 @@ interface event {
         player-chat-render,
         player-chat-viewer,
         player-authentication-failed,
+        server-platform-ready,
     }
 
     resource event {
@@ -4321,5 +4340,8 @@ interface event {
 
         get-player-authentication-failed: func() -> result<player-authentication-failed-event>;
         set-player-authentication-failed: func(data: player-authentication-failed-event) -> result;
+
+        get-server-platform-ready: func() -> result<server-platform-ready-event>;
+        set-server-platform-ready: func(data: server-platform-ready-event) -> result;
     }
 }

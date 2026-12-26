@@ -13,6 +13,9 @@ pub type EntityInteractionAction = pumpkin_protocol::java::server::play::ActionT
 #[api(import = "event", generate_from)]
 pub type ServerLoadType = pumpkin_core::plugin::api::events::server::server_load::LoadType;
 #[api(import = "event", generate_from)]
+pub type ServerPlatform =
+    pumpkin_core::plugin::api::events::server::server_platform_ready::ServerPlatform;
+#[api(import = "event", generate_from)]
 pub type TeleportCause = pumpkin_core::plugin::api::events::player::player_teleport::TeleportCause;
 #[api(import = "event")]
 pub type JavaConnectionState = pumpkin_protocol::ConnectionState;
