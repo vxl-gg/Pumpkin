@@ -1722,7 +1722,10 @@ interface event {
         cancelled: bool
     }
 
-    /// An event that occurs when a vehicle moves.
+    /// An event that occurs after a vehicle changes position.
+    ///
+    /// Cancelling the event restores the vehicle's starting position. Changes to
+    /// [`Self::to`] are applied as the vehicle's final position.
     record vehicle-move-event {
         /// The ID of the vehicle entity.
         vehicle-id: s32,

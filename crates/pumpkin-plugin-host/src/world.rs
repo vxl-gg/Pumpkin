@@ -9,6 +9,7 @@ use pumpkin_core::{
     entity::{
         Entity as CoreEntity, EntityBase,
         experience_orb::ExperienceOrbEntity,
+        falling::FallingEntity,
         item::ItemEntity,
         mob::spawn::{EntitySpawnReason, finalize_spawn},
     },
@@ -1713,6 +1714,30 @@ impl WorldHandle {
             return;
         }
         ExperienceOrbEntity::spawn(&self.0, pos.into(), amount);
+    }
+
+    /// Spawns a falling block with the given block state.
+    /// Obtain a state ID with `resolve-block-state`; resolving
+    /// `minecraft:glass` with no properties produces a falling glass block.
+    #[api(blocking, since = "0.3.0")]
+    pub fn spawn_falling_block(
+        &self,
+        pos: Position,
+        block_state: u16,
+    ) -> HostResult<Entity, String> {
+        let block_state = BlockStateId::new(block_state).ok_or("invalid falling block state ID")?;
+        let base = CoreEntity::new(
+            Arc::clone(&self.0),
+            pos.into(),
+            &InternalEntityType::FALLING_BLOCK,
+        );
+        let falling = FallingEntity::new(base, block_state);
+        falling.set_block_state(block_state);
+        let entity: Entity = Arc::new(falling);
+        if !self.0.spawn_entity(Arc::clone(&entity)) {
+            return Err("falling block spawn was cancelled".into());
+        }
+        Ok(entity)
     }
 
     /// Returns a list of all entities in this world.
