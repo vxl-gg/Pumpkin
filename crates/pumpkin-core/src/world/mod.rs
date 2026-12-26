@@ -2316,14 +2316,12 @@ impl World {
                 if autosave > 0 && level_time.world_age % autosave == 0 {
                     self.level.should_save.store(true, Relaxed);
                     self.level.level_channel.notify();
-                    if self.dragon_fight.is_some() {
-                        let world = self.clone();
-                        self.level.spawn_task(async move {
-                            if let Err(error) = world.save_dimension_data(false).await {
-                                error!("Failed to autosave dimension: {error}");
-                            }
-                        });
-                    }
+                    let world = self.clone();
+                    self.level.spawn_task(async move {
+                        if let Err(error) = world.write_dimension_data(true).await {
+                            error!("Failed to autosave dimension: {error}");
+                        }
+                    });
                 }
             }
             level_time.time_of_day
@@ -7091,6 +7089,10 @@ impl World {
                 .to_save_data()
         };
         let snapshot = self.snapshot_dragon_fight(save_all_entities).await;
+        if save_all_entities {
+            // Chunks activated during the save keep their records only while the lock is held.
+            self.level.save_loaded_entity_chunks().await;
+        }
         let folder = self.level.level_folder.dim_folder.clone();
         tokio::task::spawn_blocking(move || {
             let raids = pumpkin_world::world_info::data_files::write_raids(&folder, &raids_data)

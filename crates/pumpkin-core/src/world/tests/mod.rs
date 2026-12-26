@@ -3309,6 +3309,59 @@ async fn dragon_fight_periodic_autosave() -> Result<(), Box<dyn std::error::Erro
 }
 
 #[tokio::test]
+async fn saves_write_entities_in_loaded_chunks() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{
+        Entity, EntityBase, ai::test_support::world as test_world, passive::cow::CowEntity,
+    };
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_util::math::vector3::Vector3;
+
+    for autosave in [false, true] {
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let pos = Vector2::new(0, 0);
+        world.level.mark_chunks_as_newly_watched(&[pos]);
+        let chunk = world.level.get_entity_chunk(pos).await;
+        assert!(world.activate_entity_chunk(&chunk).is_some());
+        let cow = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::COW,
+        ));
+        let uuid = cow.get_entity().entity_uuid;
+        assert!(world.spawn_entity(cow));
+
+        if autosave {
+            world
+                .level_time
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .world_age = world.level.autosave_ticks as i64 - 1;
+            world.tick_environment();
+        } else {
+            world.save().await?;
+        }
+        let region = world.level.level_folder.entities_folder.join("r.0.0.pump");
+        wait_until(std::time::Duration::from_secs(5), || region.exists()).await?;
+
+        // Read the files while the first world is still running, as after a crash.
+        let reopened = test_world(&folder);
+        let saved = reopened.level.get_entity_chunk(pos).await;
+        let uuids: Vec<_> = saved
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|record| record.get_uuid("UUID"))
+            .collect();
+        assert_eq!(uuids, [Some(uuid)], "autosave: {autosave}");
+        reopened.level.shutdown().await;
+        world.level.shutdown().await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn chest_items_persist_on_autosave_when_only_chest_modified()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::block::entities::{BlockEntity, chest::ChestBlockEntity};
